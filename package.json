@@ -1,0 +1,38 @@
+{
+  "name": "screenshotsorter",
+  "version": "0.1.0",
+  "description": "Automatically rename and file desktop screenshots into dated folders based on their OCR'd content.",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "screenshotsorter": "dist/index.js"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "build": "tsc",
+    "lint": "eslint src --ext .ts"
+  },
+  "keywords": [
+    "screenshot",
+    "ocr",
+    "tesseract",
+    "cli",
+    "organizer"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "chokidar": "^3.6.0",
+    "tesseract.js": "^5.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@typescript-eslint/eslint-plugin": "^7.0.0",
+    "@typescript-eslint/parser": "^7.0.0",
+    "eslint": "^8.57.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.4.0"
+  }
+}
