@@ -1,0 +1,24 @@
+{
+  "watchDir": "~/Desktop",
+  "outputDir": "~/Pictures/Screenshots",
+  "filePatterns": ["Screenshot*.png", "Screen Shot*.png", "*.jpg"],
+  "dryRun": false,
+  "ocr": {
+    "language": "eng",
+    "maxWords": 6
+  },
+  "rules": [
+    {
+      "keywords": ["invoice", "receipt", "total due"],
+      "folder": "receipts"
+    },
+    {
+      "keywords": ["error", "exception", "stack trace"],
+      "folder": "errors"
+    },
+    {
+      "keywords": ["meeting", "zoom", "calendar"],
+      "folder": "meetings"
+    }
+  ]
+}
