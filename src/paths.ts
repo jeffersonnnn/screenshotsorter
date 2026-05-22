@@ -1,59 +1,76 @@
-import { promises as fs } from "fs";
-import * as path from "path";
+import path from 'node:path';
+import { access } from 'node:fs/promises';
+import { constants } from 'node:fs';
 
 /**
- * Return the relative YYYY/MM subdirectory for a given date.
+ * Async predicate used to decide whether a candidate path is already taken.
+ * Injected so dry-run previews and tests can simulate a filesystem without
+ * touching disk.
  */
-export function datedSubdir(date: Date): string {
-  const year = date.getFullYear().toString();
-  const month = (date.getMonth() + 1).toString().padStart(2, "0");
-  return path.join(year, month);
-}
+export type ExistsFn = (candidate: string) => Promise<boolean>;
 
-/**
- * Compute the full destination directory, optionally nested under a
- * routing folder (e.g. "receipts").
- */
-export function resolveTargetDir(outputRoot: string, date: Date, routeFolder?: string): string {
-  const base = routeFolder ? path.join(outputRoot, routeFolder) : outputRoot;
-  return path.join(base, datedSubdir(date));
-}
+export const MAX_COLLISION_ATTEMPTS = 1000;
 
-async function exists(filePath: string): Promise<boolean> {
+export async function pathExists(candidate: string): Promise<boolean> {
   try {
-    await fs.access(filePath);
+    await access(candidate, constants.F_OK);
     return true;
   } catch {
     return false;
   }
 }
 
-/**
- * Find a filename in `dir` that does not collide with an existing file
- * or with names already reserved during the current run.
- */
-export async function resolveCollisionSafePath(
-  dir: string,
-  baseName: string,
-  extension: string,
-  reserved: Set<string> = new Set<string>()
-): Promise<string> {
-  const ext = extension.startsWith(".") ? extension : `.${extension}`;
-  let candidate = path.join(dir, `${baseName}${ext}`);
-  let counter = 2;
-
-  while (reserved.has(candidate) || (await exists(candidate))) {
-    candidate = path.join(dir, `${baseName}-${counter}${ext}`);
-    counter += 1;
-  }
-
-  reserved.add(candidate);
-  return candidate;
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
 }
 
 /**
- * Ensure the destination directory exists.
+ * Returns the relative `YYYY/MM` segment for a given date.
  */
-export async function ensureDir(dir: string): Promise<void> {
-  await fs.mkdir(dir, { recursive: true });
+export function datedSubdir(date: Date): string {
+  return path.join(String(date.getFullYear()), pad2(date.getMonth() + 1));
+}
+
+/**
+ * Joins a root folder with the dated `YYYY/MM` segment.
+ */
+export function buildDatedDir(root: string, date: Date): string {
+  return path.join(root, datedSubdir(date));
+}
+
+/**
+ * Lowercases an extension and guarantees a leading dot.
+ * Returns an empty string when no extension is present.
+ */
+export function normalizeExtension(ext: string): string {
+  const trimmed = ext.trim().toLowerCase();
+  if (trimmed === '' || trimmed === '.') {
+    return '';
+  }
+  return trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+}
+
+/**
+ * Finds the first free path of the form `dir/base.ext`, `dir/base-2.ext`,
+ * `dir/base-3.ext`, ... using the supplied existence check.
+ */
+export async function findAvailablePath(
+  dir: string,
+  baseName: string,
+  ext: string,
+  exists: ExistsFn = pathExists,
+): Promise<string> {
+  const normalizedExt = normalizeExtension(ext);
+
+  for (let attempt = 0; attempt < MAX_COLLISION_ATTEMPTS; attempt++) {
+    const suffix = attempt === 0 ? '' : `-${attempt + 1}`;
+    const candidate = path.join(dir, `${baseName}${suffix}${normalizedExt}`);
+    if (!(await exists(candidate))) {
+      return candidate;
+    }
+  }
+
+  throw new Error(
+    `Unable to find a free filename for "${baseName}${normalizedExt}" in ${dir} after ${MAX_COLLISION_ATTEMPTS} attempts`,
+  );
 }

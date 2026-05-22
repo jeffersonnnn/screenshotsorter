@@ -1,171 +1,95 @@
-import { promises as fs } from 'fs';
-import * as path from 'path';
+import path from 'node:path';
+import { constants } from 'node:fs';
+import { copyFile, mkdir, rename, unlink } from 'node:fs/promises';
+import { findAvailablePath, pathExists, type ExistsFn } from './paths.js';
 
-/**
- * Describes a single planned move from a source screenshot to its final
- * destination inside the dated archive structure.
- */
 export interface MovePlan {
   source: string;
   destination: string;
-  /** True when the destination name had to be suffixed to avoid a collision. */
-  renamedForCollision: boolean;
 }
 
-export interface PlanMoveOptions {
-  /** Absolute path of the screenshot to move. */
-  source: string;
-  /** Root directory under which YYYY/MM folders are created. */
-  targetRoot: string;
-  /** Base filename without extension, e.g. "invoice-acme-corp". */
-  baseName: string;
-  /** Date used to pick the YYYY/MM bucket. Defaults to the file's mtime. */
-  date?: Date;
+export interface PlanOptions {
   /**
-   * Paths already claimed during this run. Lets dry-run batches detect
-   * collisions between files that have not actually been written yet.
+   * Destinations already claimed earlier in the same batch. The set is
+   * updated with the new destination, which keeps dry-run previews and
+   * back-to-back moves from picking the same filename.
    */
   reserved?: Set<string>;
-}
-
-export interface MoveResult {
-  plan: MovePlan;
-  applied: boolean;
-}
-
-const MAX_COLLISION_ATTEMPTS = 1000;
-
-function pad2(value: number): string {
-  return value.toString().padStart(2, '0');
+  /** Override for the filesystem existence check. */
+  exists?: ExistsFn;
 }
 
 /**
- * Returns the YYYY/MM directory for a given date beneath the target root.
+ * Works out where a file would be moved without touching the filesystem.
  */
-export function datedDirectory(targetRoot: string, date: Date): string {
-  const year = date.getFullYear().toString();
-  const month = pad2(date.getMonth() + 1);
-  return path.join(targetRoot, year, month);
-}
-
-async function pathExists(candidate: string): Promise<boolean> {
-  try {
-    await fs.access(candidate);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Finds a destination path that does not already exist on disk and has not
- * been reserved earlier in the current run. Appends -2, -3, ... as needed.
- */
-export async function resolveCollisionSafePath(
-  directory: string,
+export async function planMove(
+  source: string,
+  targetDir: string,
   baseName: string,
-  extension: string,
-  reserved: Set<string> = new Set()
-): Promise<{ filePath: string; suffixed: boolean }> {
-  const ext = extension.startsWith('.') || extension === '' ? extension : `.${extension}`;
+  options: PlanOptions = {},
+): Promise<MovePlan> {
+  const { reserved } = options;
+  const diskExists = options.exists ?? pathExists;
 
-  for (let attempt = 1; attempt <= MAX_COLLISION_ATTEMPTS; attempt++) {
-    const name = attempt === 1 ? `${baseName}${ext}` : `${baseName}-${attempt}${ext}`;
-    const candidate = path.join(directory, name);
-    const key = path.resolve(candidate);
-
-    if (reserved.has(key)) {
-      continue;
+  const exists: ExistsFn = async (candidate) => {
+    if (reserved?.has(path.resolve(candidate))) {
+      return true;
     }
-    if (await pathExists(candidate)) {
-      continue;
+    // A file being renamed in place should not collide with itself.
+    if (path.resolve(candidate) === path.resolve(source)) {
+      return false;
     }
-
-    reserved.add(key);
-    return { filePath: candidate, suffixed: attempt > 1 };
-  }
-
-  throw new Error(
-    `Could not find a free filename for "${baseName}${ext}" in ${directory} after ${MAX_COLLISION_ATTEMPTS} attempts`
-  );
-}
-
-/**
- * Computes where a screenshot should go without touching the filesystem
- * beyond read-only existence checks.
- */
-export async function planMove(options: PlanMoveOptions): Promise<MovePlan> {
-  const { source, targetRoot, baseName } = options;
-  const reserved = options.reserved ?? new Set<string>();
-
-  let date = options.date;
-  if (!date) {
-    const stats = await fs.stat(source);
-    date = stats.mtime;
-  }
-
-  const directory = datedDirectory(targetRoot, date);
-  const extension = path.extname(source).toLowerCase();
-  const { filePath, suffixed } = await resolveCollisionSafePath(
-    directory,
-    baseName,
-    extension,
-    reserved
-  );
-
-  return {
-    source,
-    destination: filePath,
-    renamedForCollision: suffixed,
+    return diskExists(candidate);
   };
+
+  const destination = await findAvailablePath(targetDir, baseName, path.extname(source), exists);
+  reserved?.add(path.resolve(destination));
+
+  return { source, destination };
+}
+
+function isCrossDeviceError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as NodeJS.ErrnoException).code === 'EXDEV'
+  );
 }
 
 /**
- * Moves a file, falling back to copy + unlink when source and destination
- * live on different devices (EXDEV).
+ * Applies a previously computed plan. Falls back to copy + unlink when the
+ * source and destination are on different devices.
  */
-async function moveFile(source: string, destination: string): Promise<void> {
+export async function executeMove(plan: MovePlan): Promise<void> {
+  if (path.resolve(plan.source) === path.resolve(plan.destination)) {
+    return;
+  }
+
+  await mkdir(path.dirname(plan.destination), { recursive: true });
+
   try {
-    await fs.rename(source, destination);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== 'EXDEV') {
-      throw err;
+    await rename(plan.source, plan.destination);
+  } catch (error) {
+    if (!isCrossDeviceError(error)) {
+      throw error;
     }
-    await fs.copyFile(source, destination);
-    await fs.unlink(source);
+    await copyFile(plan.source, plan.destination, constants.COPYFILE_EXCL);
+    await unlink(plan.source);
   }
 }
 
 /**
- * Applies a move plan. In dry-run mode nothing is written and the plan is
- * returned as-is so callers can preview the result.
+ * Convenience wrapper that plans and executes a move in one step.
+ * Returns the final destination path.
  */
-export async function executeMove(plan: MovePlan, dryRun: boolean): Promise<MoveResult> {
-  if (dryRun) {
-    return { plan, applied: false };
-  }
-
-  // Re-check right before writing in case another process created the file
-  // between planning and execution.
-  if (await pathExists(plan.destination)) {
-    throw new Error(`Destination already exists: ${plan.destination}`);
-  }
-
-  await fs.mkdir(path.dirname(plan.destination), { recursive: true });
-  await moveFile(plan.source, plan.destination);
-
-  return { plan, applied: true };
-}
-
-/**
- * Human-readable one-line summary of a move, used for logging and dry-run
- * previews.
- */
-export function describeMove(result: MoveResult, cwd: string = process.cwd()): string {
-  const from = path.relative(cwd, result.plan.source) || result.plan.source;
-  const to = path.relative(cwd, result.plan.destination) || result.plan.destination;
-  const prefix = result.applied ? 'moved' : 'would move';
-  const note = result.plan.renamedForCollision ? ' (renamed to avoid collision)' : '';
-  return `${prefix}: ${from} -> ${to}${note}`;
+export async function moveFile(
+  source: string,
+  targetDir: string,
+  baseName: string,
+  options: PlanOptions = {},
+): Promise<string> {
+  const plan = await planMove(source, targetDir, baseName, options);
+  await executeMove(plan);
+  return plan.destination;
 }
