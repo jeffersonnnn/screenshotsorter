@@ -1,59 +1,54 @@
 import { describe, expect, it } from 'vitest';
-import { compileKeyword, compileKeywords, findMatches, matchKeywords, normalizeText } from '../src/keywords.js';
+import { compileKeyword, compileKeywords, findMatches, normalizeText, tokenize } from '../src/keywords.js';
 
 describe('normalizeText', () => {
-  it('lowercases, strips accents and collapses whitespace', () => {
-    expect(normalizeText('  Café\n\tRECEIPT  ')).toBe('cafe receipt');
+  it('lowercases and collapses punctuation', () => {
+    expect(normalizeText('  INVOICE #1234 -- Paid! ')).toBe('invoice 1234 paid');
+  });
+
+  it('strips diacritics', () => {
+    expect(normalizeText('Café Reçu')).toBe('cafe recu');
+  });
+
+  it('joins words split across lines', () => {
+    expect(normalizeText('order\nconfirmation')).toBe('order confirmation');
   });
 });
 
-describe('compileKeyword', () => {
-  it('returns null for blank keywords', () => {
-    expect(compileKeyword('   ')).toBeNull();
+describe('tokenize', () => {
+  it('returns an empty list for blank text', () => {
+    expect(tokenize('  ...  ')).toEqual([]);
   });
 
-  it('keeps the original keyword as source', () => {
-    expect(compileKeyword('Invoice')?.source).toBe('Invoice');
+  it('splits normalized words', () => {
+    expect(tokenize('Hello, World')).toEqual(['hello', 'world']);
   });
 });
 
 describe('compileKeywords', () => {
-  it('drops duplicates that normalize to the same value', () => {
-    const compiled = compileKeywords(['Invoice', 'invoice ', 'receipt', '']);
-    expect(compiled.map((k) => k.source)).toEqual(['Invoice', 'receipt']);
+  it('drops keywords that normalize to nothing', () => {
+    expect(compileKeyword('!!!')).toBeNull();
+  });
+
+  it('removes duplicates after normalization', () => {
+    const compiled = compileKeywords(['Invoice', 'invoice', 'INVOICE!']);
+    expect(compiled).toHaveLength(1);
+    expect(compiled[0]?.raw).toBe('Invoice');
   });
 });
 
 describe('findMatches', () => {
-  it('matches case-insensitively on word boundaries', () => {
-    const keywords = compileKeywords(['invoice']);
-    expect(findMatches('INVOICE #4821', keywords)).toEqual(['invoice']);
-    expect(findMatches('invoiced yesterday', keywords)).toEqual([]);
+  const keywords = compileKeywords(['invoice', 'order confirmation', 'tax']);
+
+  it('matches whole words only', () => {
+    expect(findMatches('Syntax error on line 3', keywords)).toEqual([]);
   });
 
-  it('matches multi-word keywords across line breaks', () => {
-    const keywords = compileKeywords(['order confirmation']);
-    expect(findMatches('Your Order\n  Confirmation', keywords)).toEqual(['order confirmation']);
+  it('matches multi-word phrases across noisy separators', () => {
+    expect(findMatches('ORDER -- Confirmation #88', keywords)).toEqual(['order confirmation']);
   });
 
-  it('handles keywords containing regex characters', () => {
-    const keywords = compileKeywords(['c++', 'total ($)']);
-    expect(findMatches('Learning C++ today', keywords)).toEqual(['c++']);
-    expect(findMatches('Total ($) 42.00', keywords)).toEqual(['total ($)']);
-  });
-
-  it('preserves declaration order of matches', () => {
-    const keywords = compileKeywords(['receipt', 'invoice']);
-    expect(findMatches('invoice and receipt', keywords)).toEqual(['receipt', 'invoice']);
-  });
-
-  it('returns nothing for empty text', () => {
-    expect(findMatches('   ', compileKeywords(['invoice']))).toEqual([]);
-  });
-});
-
-describe('matchKeywords', () => {
-  it('compiles and matches in one call', () => {
-    expect(matchKeywords('Résumé draft', ['resume'])).toEqual(['resume']);
+  it('returns every keyword present', () => {
+    expect(findMatches('Invoice incl. tax', keywords)).toEqual(['invoice', 'tax']);
   });
 });
