@@ -1,24 +1,16 @@
 /**
- * Keyword matching utilities shared by the router and filename generation.
+ * Keyword matching utilities shared by the router and naming logic.
  *
- * OCR output is noisy: mixed case, stray punctuation, accented characters and
- * line breaks in the middle of phrases. Everything here works on a normalized
- * form of the text so that rules like "invoice" or "order confirmation" match
- * reliably without callers having to clean the text themselves.
+ * OCR output is noisy: mixed case, stray punctuation, accented characters
+ * and inconsistent whitespace. Everything here works on a normalized form
+ * so callers never have to think about that.
  */
 
-export interface CompiledKeyword {
-  /** The keyword exactly as written in the config. */
-  raw: string;
-  /** Normalized, space-separated phrase used for matching. */
-  phrase: string;
-}
-
 const DIACRITICS = /[\u0300-\u036f]/g;
-const NON_ALNUM = /[^a-z0-9]+/g;
+const NON_WORD = /[^a-z0-9]+/g;
 
 /**
- * Lowercase, strip diacritics, and collapse any run of non-alphanumeric
+ * Lowercases, strips diacritics and collapses any run of non-alphanumeric
  * characters into a single space.
  */
 export function normalizeText(text: string): string {
@@ -26,54 +18,89 @@ export function normalizeText(text: string): string {
     .normalize('NFKD')
     .replace(DIACRITICS, '')
     .toLowerCase()
-    .replace(NON_ALNUM, ' ')
+    .replace(NON_WORD, ' ')
     .trim();
 }
 
-/** Split text into its normalized word tokens. */
-export function tokenize(text: string): string[] {
+/**
+ * Splits text into a set of normalized tokens.
+ */
+export function tokenize(text: string): Set<string> {
   const normalized = normalizeText(text);
-  return normalized.length === 0 ? [] : normalized.split(' ');
-}
-
-/**
- * Prepare a keyword for repeated matching. Returns null for keywords that
- * normalize to nothing (e.g. "!!!"), since they could never match.
- */
-export function compileKeyword(keyword: string): CompiledKeyword | null {
-  const phrase = normalizeText(keyword);
-  if (phrase.length === 0) return null;
-  return { raw: keyword, phrase };
-}
-
-/** Compile a list of keywords, dropping empties and duplicates. */
-export function compileKeywords(keywords: readonly string[]): CompiledKeyword[] {
-  const seen = new Set<string>();
-  const compiled: CompiledKeyword[] = [];
-  for (const keyword of keywords) {
-    const result = compileKeyword(keyword);
-    if (!result || seen.has(result.phrase)) continue;
-    seen.add(result.phrase);
-    compiled.push(result);
+  if (normalized.length === 0) {
+    return new Set();
   }
-  return compiled;
+  return new Set(normalized.split(' '));
+}
+
+interface CompiledKeyword {
+  original: string;
+  normalized: string;
+  isPhrase: boolean;
+}
+
+function compileKeyword(keyword: string): CompiledKeyword | null {
+  const normalized = normalizeText(keyword);
+  if (normalized.length === 0) {
+    return null;
+  }
+  return {
+    original: keyword,
+    normalized,
+    isPhrase: normalized.includes(' '),
+  };
+}
+
+function matchesCompiled(
+  compiled: CompiledKeyword,
+  paddedText: string,
+  tokens: Set<string>,
+): boolean {
+  if (compiled.isPhrase) {
+    // paddedText is wrapped in spaces so phrases only match on word boundaries.
+    return paddedText.includes(` ${compiled.normalized} `);
+  }
+  return tokens.has(compiled.normalized);
+}
+
+export type KeywordMatcher = (text: string) => string[];
+
+/**
+ * Builds a matcher for a fixed list of keywords. Keywords are normalized
+ * once up front. The matcher returns the original spelling of every
+ * keyword found in the given text, in the order they were declared.
+ */
+export function createKeywordMatcher(keywords: readonly string[]): KeywordMatcher {
+  const compiled = keywords
+    .map(compileKeyword)
+    .filter((k): k is CompiledKeyword => k !== null);
+
+  return (text: string): string[] => {
+    if (compiled.length === 0) {
+      return [];
+    }
+    const normalized = normalizeText(text);
+    if (normalized.length === 0) {
+      return [];
+    }
+    const padded = ` ${normalized} `;
+    const tokens = new Set(normalized.split(' '));
+    return compiled
+      .filter((k) => matchesCompiled(k, padded, tokens))
+      .map((k) => k.original);
+  };
 }
 
 /**
- * Pad normalized text with spaces so whole-word phrase checks can be done
- * with a simple substring search.
+ * One-off convenience wrapper around createKeywordMatcher.
  */
-export function prepareHaystack(text: string): string {
-  return ` ${normalizeText(text)} `;
+export function findMatchingKeywords(text: string, keywords: readonly string[]): string[] {
+  return createKeywordMatcher(keywords)(text);
 }
 
-/** Whole-word (or whole-phrase) match against a prepared haystack. */
-export function matchesKeyword(keyword: CompiledKeyword, haystack: string): boolean {
-  return haystack.includes(` ${keyword.phrase} `);
-}
-
-/** Return the raw form of every keyword found in the text. */
-export function findMatches(text: string, keywords: readonly CompiledKeyword[]): string[] {
-  const haystack = prepareHaystack(text);
-  return keywords.filter((keyword) => matchesKeyword(keyword, haystack)).map((k) => k.raw);
+/**
+ * Returns true if any of the keywords appear in the text.
+ */
+export function containsAnyKeyword(text: string, keywords: readonly string[]): boolean {
+  return findMatchingKeywords(text, keywords).length > 0;
 }
