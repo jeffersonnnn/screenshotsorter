@@ -1,110 +1,135 @@
 # screenshotsorter
 
-A small CLI that watches your screenshot folder, reads each new image with local OCR, and files it into a dated folder with a descriptive name.
+A small CLI that watches your screenshot folder, reads each new image with local OCR, gives it a descriptive kebab-case filename, and files it into a dated `YYYY/MM` folder.
+
+All processing happens on your machine. Screenshots are never uploaded anywhere.
 
 ```
-~/Desktop/Screenshot 2024-03-14 at 09.12.44.png
-  -> ~/Pictures/Screenshots/2024/03/acme-invoice-total-due.png
+~/Desktop/Screenshot 2024-03-14 at 09.41.22.png
+  -> ~/Pictures/Screenshots/2024/03/invoice-acme-corp-march.png
 ```
 
-Everything runs locally. No image or extracted text leaves your machine.
+## Features
+
+- **Folder watching.** Uses [chokidar](https://github.com/paulmillr/chokidar) to pick up new screenshots as they appear. Files are only processed once their size has stopped changing, so partially written images are left alone.
+- **Local OCR naming.** [tesseract.js](https://github.com/naptha/tesseract.js) pulls the visible text out of each image, and the most meaningful words become the filename.
+- **Dated folders.** Files are moved into `YYYY/MM` directories. If a name is already taken, a numeric suffix is added (`-2`, `-3`, ...), so nothing is overwritten.
+- **Keyword routing.** A JSON config maps keywords to destination folders. For example, screenshots containing "invoice" can go to `receipts/`.
+- **Dry run.** Preview every rename and move before anything touches the disk.
+- **Duplicate detection.** Identical screenshots are found by content hash and skipped instead of being filed twice.
+- **Undo.** Every move is recorded in a journal, and the last run can be rolled back.
+- **Backfill.** Process screenshots that were already in the folder before the watcher started.
 
 ## Requirements
 
-- Node.js (see `.nvmrc` for the tested version)
-- About 30 MB of disk space for the tesseract language data. It is downloaded on first run and cached afterwards.
+- Node.js 18 or later (see `.nvmrc`)
+- About 30 MB of free disk space for the Tesseract language data, which is downloaded on first run
 
 ## Installation
 
-```sh
+```bash
+git clone https://github.com/your-name/screenshotsorter.git
+cd screenshotsorter
 npm install
 npm run build
-npm link   # optional: exposes the `screenshotsorter` command globally
+npm link   # optional: puts `screenshotsorter` on your PATH
 ```
 
 ## Quick start
 
-```sh
-cp screenshotsorter.config.example.json screenshotsorter.config.json
-# edit watchDir / outputDir to taste
-screenshotsorter --dry-run
-```
+1. Copy the example config and edit the paths:
 
-In dry-run mode nothing is moved. Each planned rename is printed, and the command exits once the existing backlog has been previewed. Drop `--dry-run` to start sorting for real.
+   ```bash
+   cp screenshotsorter.config.example.json screenshotsorter.config.json
+   ```
 
-## Commands
+2. Preview what would happen to the screenshots already in the folder:
 
-| Command | Description |
-| --- | --- |
-| `screenshotsorter` | Watch `watchDir` and sort new screenshots as they appear. |
-| `screenshotsorter backfill` | Sort screenshots that already exist in `watchDir`, then exit. |
-| `screenshotsorter undo [n]` | Revert the last `n` moves (default `1`) using the journal. |
+   ```bash
+   screenshotsorter backfill --dry-run
+   ```
 
-### Common flags
+3. Start watching for new screenshots:
 
-| Flag | Description |
-| --- | --- |
-| `--config <path>` | Use a config file other than `./screenshotsorter.config.json`. |
-| `--dry-run` | Show the planned renames without touching the filesystem. |
-| `--verbose` | Log OCR output and routing decisions. |
-| `--quiet` | Only log errors and the final summary. |
-
-## How a file is processed
-
-1. **Detect**: chokidar reports a new file. Only names that match the screenshot patterns are considered (`detect.ts`). This covers macOS, Windows Snipping Tool, GNOME and Flameshot defaults.
-2. **Settle**: the file is ignored until its size stops changing. This avoids reading half-written PNGs (`settle.ts`).
-3. **Dedupe**: the file's content hash is compared against recently processed files, so duplicate captures are skipped (`dedupe.ts`).
-4. **OCR**: tesseract.js extracts the visible text (`ocr.ts`).
-5. **Name**: stop words and noise are removed. The strongest keywords become a kebab-case filename of at most `maxWords` words (`keywords.ts`, `naming.ts`). If no usable text is found, the name falls back to `screenshot-HHmmss`.
-6. **Route**: routing rules may send the file to a sub-folder (`router.ts`).
-7. **Date**: the capture time is taken from the original filename when possible. Otherwise the file's mtime is used (`timestamp.ts`). The file is then placed under `YYYY/MM`.
-8. **Move**: if the target name already exists, `-2`, `-3` and so on are appended (`mover.ts`). Each move is written to the journal (`journal.ts`).
+   ```bash
+   screenshotsorter watch
+   ```
 
 ## Configuration
 
-All keys are optional except `watchDir` and `outputDir`.
+The CLI looks for `screenshotsorter.config.json` in the current directory. Use `--config <path>` to point somewhere else.
 
 ```json
 {
   "watchDir": "~/Desktop",
   "outputDir": "~/Pictures/Screenshots",
+  "patterns": ["Screenshot*.png", "Screen Shot*.png", "CleanShot*.png"],
   "language": "eng",
-  "maxWords": 6,
-  "settleMs": 750,
-  "journalPath": "~/.screenshotsorter/journal.jsonl",
+  "maxNameWords": 6,
+  "settleMs": 1500,
   "rules": [
-    { "keywords": ["invoice", "receipt", "order total"], "folder": "receipts" },
+    { "keywords": ["invoice", "receipt", "total due"], "folder": "receipts" },
     { "keywords": ["error", "exception", "stack trace"], "folder": "bugs" }
   ]
 }
 ```
 
-| Key | Default | Description |
-| --- | --- | --- |
-| `watchDir` | none | Folder where your OS saves screenshots. `~` is expanded. |
-| `outputDir` | none | Root folder for sorted screenshots. |
-| `language` | `"eng"` | Tesseract language code(s), e.g. `"eng+deu"`. |
-| `maxWords` | `6` | Maximum number of words in a generated filename. |
-| `settleMs` | `750` | How long a file's size must stay unchanged before it is processed. |
-| `journalPath` | `~/.screenshotsorter/journal.jsonl` | Where moves are recorded for `undo`. |
-| `rules` | `[]` | Keyword-based routing rules. See [docs/routing-rules.md](docs/routing-rules.md). |
+| Key            | Default                   | Description                                                                 |
+| -------------- | ------------------------- | --------------------------------------------------------------------------- |
+| `watchDir`     | required                  | Folder to watch for new screenshots. `~` is expanded.                       |
+| `outputDir`    | required                  | Root folder that dated subfolders are created in.                           |
+| `patterns`     | `["Screenshot*.png"]`     | Glob patterns that identify screenshot files.                               |
+| `language`     | `"eng"`                   | Tesseract language code(s), for example `"eng+deu"`.                        |
+| `maxNameWords` | `6`                       | Maximum number of words used in a generated filename.                       |
+| `settleMs`     | `1500`                    | How long a file's size must stay unchanged before it is processed.          |
+| `rules`        | `[]`                      | Keyword routing rules. See [docs/routing-rules.md](docs/routing-rules.md).  |
 
-## Undo
+Routed files keep the dated structure inside their rule folder:
 
-Every real move (not dry-run) is appended to the journal as one JSON line. `screenshotsorter undo` reads the journal from the end and moves files back to their original location. A file is skipped, with a warning, in two cases:
+```
+<outputDir>/receipts/2024/03/invoice-acme-corp-march.png
+```
 
-- it has since been moved or deleted
-- something now occupies its original path
+## Commands
+
+A short overview is below. See [docs/cli.md](docs/cli.md) for every flag.
+
+| Command    | Purpose                                                   |
+| ---------- | --------------------------------------------------------- |
+| `watch`    | Watch `watchDir` and sort new screenshots as they appear. |
+| `backfill` | Sort screenshots that already exist in `watchDir`.        |
+| `undo`     | Reverse the moves made by the most recent run.            |
+
+All commands that move files accept `--dry-run`.
+
+## How filenames are generated
+
+1. OCR extracts text from the image.
+2. Lines with low confidence are dropped.
+3. Stop words, numbers-only tokens, and very short words are removed.
+4. The remaining words are ranked by frequency and position. Words near the top of the screen, such as titles and headers, are weighted higher.
+5. The top `maxNameWords` words are joined in kebab-case.
+
+If no usable text is found, the file is named from its capture timestamp instead (`screenshot-2024-03-14-094122.png`).
+
+## Undoing mistakes
+
+Every real (non-dry-run) move is appended to a journal file at `<outputDir>/.screenshotsorter-journal.jsonl`. To restore the files from the most recent run to their original locations:
+
+```bash
+screenshotsorter undo
+```
+
+Undo is skipped for any file that has been changed or moved again since it was filed. Each skipped file is reported.
 
 ## Development
 
-```sh
-npm run lint
-npm test          # vitest
-npm run test:watch
+```bash
+npm run dev      # run the CLI from source with ts-node
+npm test         # vitest
+npm run lint     # eslint
+npm run format   # prettier
 ```
-
-Tests use temporary directories and never touch your real screenshot folder. The OCR step is stubbed out in unit tests.
 
 ## License
 
