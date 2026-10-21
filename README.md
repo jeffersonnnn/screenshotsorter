@@ -9,47 +9,45 @@ dated folders based on their visible content.
 - Runs local OCR via tesseract.js to generate descriptive kebab-case filenames
 - Moves files into `YYYY/MM` directory structures with collision-safe naming
 - Dry-run mode that previews renames before applying them
-- Keyword-based routing rules, e.g. `invoice` goes to the `receipts` folder
-- Journal-backed `undo` for reverting recent moves
-- `backfill` command for sorting screenshots that already exist
+- Simple JSON config for keyword-based routing rules (e.g. `invoice` goes to `receipts`)
+- Undo recent moves from the journal
+- Backfill existing screenshots in one pass
 
 ## Requirements
 
 - Node.js (see `.nvmrc`)
 
-OCR runs entirely on your machine; no images leave your computer.
-
-## Installation
+## Install
 
 ```sh
 npm install
 npm run build
-npm link
 ```
 
 ## Quick start
 
 ```sh
 cp screenshotsorter.config.example.json screenshotsorter.config.json
-# edit watchDir / outputDir / rules
-screenshotsorter --dry-run
-screenshotsorter
+# edit watchDir and archiveDir
+npx screenshotsorter watch --dry-run
 ```
+
+Once the preview looks right, drop `--dry-run` to start moving files.
 
 ## Documentation
 
-- [CLI usage](docs/cli.md) - commands, flags, and exit codes
-- [Configuration reference](docs/configuration.md) - every config key and its default
-- [Routing rules](docs/routing-rules.md) - how keyword rules are matched
+- [CLI reference](docs/cli.md) - commands, flags and exit codes
+- [Configuration](docs/configuration.md) - every config option and its default
+- [Routing rules](docs/routing-rules.md) - sending files to folders by keyword
+- [Processing pipeline](docs/pipeline.md) - what happens to each file, stage by stage
 
 ## Development
 
 ```sh
-npm run lint
-npm test
+npm test        # vitest
+npm run lint    # eslint
+npm run format  # prettier
 ```
-
-Tests use vitest and live in `test/`.
 
 ## License
 
