@@ -1,146 +1,112 @@
-import path from 'node:path';
+import { basename } from 'node:path';
 
-export interface MovedOutcome {
-  kind: 'moved';
+export type OutcomeKind = 'moved' | 'previewed' | 'skipped' | 'duplicate' | 'failed';
+
+export interface SummaryEntry {
+  kind: OutcomeKind;
   source: string;
-  destination: string;
-  route?: string;
+  destination?: string;
+  reason?: string;
 }
 
-export interface SkippedOutcome {
-  kind: 'skipped';
-  source: string;
-  reason: string;
+export interface FormatOptions {
+  dryRun?: boolean;
+  now?: number;
 }
 
-export interface FailedOutcome {
-  kind: 'failed';
-  source: string;
-  error: string;
+const ORDER: readonly OutcomeKind[] = ['moved', 'previewed', 'skipped', 'duplicate', 'failed'];
+
+const LABELS: Record<OutcomeKind, string> = {
+  moved: 'moved',
+  previewed: 'would move',
+  skipped: 'skipped',
+  duplicate: 'duplicates',
+  failed: 'failed',
+};
+
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return count === 1 ? singular : plural;
 }
 
-export type Outcome = MovedOutcome | SkippedOutcome | FailedOutcome;
-
-export interface SummaryCounts {
-  moved: number;
-  skipped: number;
-  failed: number;
-  total: number;
+export function formatDuration(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  if (safe < 1000) {
+    return `${safe}ms`;
+  }
+  if (safe < 60_000) {
+    return `${(safe / 1000).toFixed(1)}s`;
+  }
+  const minutes = Math.floor(safe / 60_000);
+  const seconds = Math.floor((safe % 60_000) / 1000);
+  return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
 }
 
-export const DEFAULT_ROUTE_LABEL = 'default';
-
-function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
-
-/**
- * Collects the outcome of every file handled during a run so a concise
- * report can be printed when the CLI exits (or periodically in watch mode).
- */
 export class RunSummary {
-  private readonly outcomes: Outcome[] = [];
+  private readonly entries: SummaryEntry[] = [];
   private readonly startedAt: number;
 
   constructor(private readonly now: () => number = Date.now) {
     this.startedAt = now();
   }
 
-  moved(source: string, destination: string, route?: string): void {
-    this.outcomes.push({ kind: 'moved', source, destination, route });
+  record(entry: SummaryEntry): void {
+    this.entries.push(entry);
   }
 
-  skipped(source: string, reason: string): void {
-    this.outcomes.push({ kind: 'skipped', source, reason });
+  get total(): number {
+    return this.entries.length;
   }
 
-  failed(source: string, err: unknown): void {
-    this.outcomes.push({ kind: 'failed', source, error: errorMessage(err) });
-  }
-
-  all(): readonly Outcome[] {
-    return this.outcomes;
-  }
-
-  get counts(): SummaryCounts {
-    const counts: SummaryCounts = { moved: 0, skipped: 0, failed: 0, total: 0 };
-    for (const outcome of this.outcomes) {
-      counts[outcome.kind] += 1;
-      counts.total += 1;
+  counts(): Record<OutcomeKind, number> {
+    const result: Record<OutcomeKind, number> = {
+      moved: 0,
+      previewed: 0,
+      skipped: 0,
+      duplicate: 0,
+      failed: 0,
+    };
+    for (const entry of this.entries) {
+      result[entry.kind] += 1;
     }
-    return counts;
+    return result;
   }
 
-  /** Number of moved files per routing rule, sorted by count then name. */
-  routeBreakdown(): Array<[string, number]> {
-    const byRoute = new Map<string, number>();
-    for (const outcome of this.outcomes) {
-      if (outcome.kind !== 'moved') continue;
-      const label = outcome.route ?? DEFAULT_ROUTE_LABEL;
-      byRoute.set(label, (byRoute.get(label) ?? 0) + 1);
+  hasFailures(): boolean {
+    return this.entries.some((entry) => entry.kind === 'failed');
+  }
+
+  format(options: FormatOptions = {}): string {
+    const now = options.now ?? this.now();
+    const elapsed = Math.max(0, now - this.startedAt);
+    const total = this.entries.length;
+    const prefix = options.dryRun ? 'Dry run' : 'Done';
+    const header = `${prefix}: ${total} ${pluralize(total, 'file')} in ${formatDuration(elapsed)}`;
+
+    if (total === 0) {
+      return `${header}\n  nothing to do`;
     }
-    return [...byRoute.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  }
 
-  elapsedMs(): number {
-    return Math.max(0, this.now() - this.startedAt);
-  }
+    const counts = this.counts();
+    const rows = ORDER.filter((kind) => counts[kind] > 0).map(
+      (kind) => [LABELS[kind], String(counts[kind])] as const,
+    );
+    const labelWidth = Math.max(...rows.map(([label]) => label.length));
+    const countWidth = Math.max(...rows.map(([, count]) => count.length));
 
-  isEmpty(): boolean {
-    return this.outcomes.length === 0;
-  }
-}
+    const lines = [
+      header,
+      ...rows.map(([label, count]) => `  ${label.padEnd(labelWidth)}  ${count.padStart(countWidth)}`),
+    ];
 
-export interface FormatSummaryOptions {
-  dryRun?: boolean;
-  verbose?: boolean;
-}
-
-export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
-export function formatSummary(summary: RunSummary, options: FormatSummaryOptions = {}): string {
-  const { dryRun = false, verbose = false } = options;
-  const counts = summary.counts;
-  const header = dryRun ? 'Summary (dry run)' : 'Summary';
-
-  if (summary.isEmpty()) {
-    return `${header}: no screenshots processed`;
-  }
-
-  const movedVerb = dryRun ? 'would be moved' : 'moved';
-  const lines: string[] = [
-    `${header}: ${counts.moved} ${movedVerb}, ${counts.skipped} skipped, ${counts.failed} failed in ${formatDuration(summary.elapsedMs())}`,
-  ];
-
-  const routes = summary.routeBreakdown();
-  if (routes.length > 0) {
-    lines.push('Routes:');
-    for (const [route, count] of routes) {
-      lines.push(`  ${route}: ${count}`);
-    }
-  }
-
-  const failures = summary.all().filter((o): o is FailedOutcome => o.kind === 'failed');
-  if (failures.length > 0) {
-    lines.push('Failures:');
-    for (const failure of failures) {
-      lines.push(`  x ${path.basename(failure.source)}: ${failure.error}`);
-    }
-  }
-
-  if (verbose) {
-    const skips = summary.all().filter((o): o is SkippedOutcome => o.kind === 'skipped');
-    if (skips.length > 0) {
-      lines.push('Skipped:');
-      for (const skip of skips) {
-        lines.push(`  - ${path.basename(skip.source)}: ${skip.reason}`);
+    const failures = this.entries.filter((entry) => entry.kind === 'failed');
+    if (failures.length > 0) {
+      lines.push('', `${pluralize(failures.length, 'Failure')}:`);
+      for (const failure of failures) {
+        const reason = failure.reason ? `: ${failure.reason}` : '';
+        lines.push(`  - ${basename(failure.source)}${reason}`);
       }
     }
-  }
 
-  return lines.join('\n');
+    return lines.join('\n');
+  }
 }
