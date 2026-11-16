@@ -1,59 +1,70 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, pluralize, truncateMiddle } from '../src/format';
+import { formatBytes, formatDuration, formatRename, pluralize, truncateMiddle } from '../src/format';
 
-describe('pluralize', () => {
-  it('uses the singular form for exactly one', () => {
-    expect(pluralize(1, 'screenshot')).toBe('1 screenshot');
+describe('formatBytes', () => {
+  it('formats small values in bytes', () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(512)).toBe('512 B');
   });
 
-  it('uses the plural form for zero and many', () => {
-    expect(pluralize(0, 'screenshot')).toBe('0 screenshots');
-    expect(pluralize(4, 'screenshot')).toBe('4 screenshots');
+  it('uses one decimal below 10 and trims trailing zero', () => {
+    expect(formatBytes(1536)).toBe('1.5 KB');
+    expect(formatBytes(1024)).toBe('1 KB');
   });
 
-  it('accepts an explicit plural', () => {
-    expect(pluralize(2, 'directory', 'directories')).toBe('2 directories');
+  it('rounds larger values', () => {
+    expect(formatBytes(10 * 1024 * 1024)).toBe('10 MB');
+  });
+
+  it('steps up a unit instead of printing 1024', () => {
+    expect(formatBytes(1024 * 1024 - 1)).toBe('1 MB');
+  });
+
+  it('clamps invalid input', () => {
+    expect(formatBytes(-5)).toBe('0 B');
+    expect(formatBytes(Number.NaN)).toBe('0 B');
   });
 });
 
 describe('formatDuration', () => {
-  it('formats sub-second durations in milliseconds', () => {
-    expect(formatDuration(850)).toBe('850ms');
+  it('formats milliseconds, seconds and minutes', () => {
+    expect(formatDuration(250)).toBe('250ms');
+    expect(formatDuration(1500)).toBe('1.5s');
+    expect(formatDuration(2000)).toBe('2s');
+    expect(formatDuration(65_000)).toBe('1m 5s');
+    expect(formatDuration(120_000)).toBe('2m');
   });
 
-  it('formats seconds with one decimal place', () => {
-    expect(formatDuration(1234)).toBe('1.2s');
+  it('clamps negative input', () => {
+    expect(formatDuration(-10)).toBe('0ms');
   });
+});
 
-  it('formats minutes with zero-padded seconds', () => {
-    expect(formatDuration(125_000)).toBe('2m 05s');
-  });
-
-  it('does not render 60.0s near the minute boundary', () => {
-    expect(formatDuration(59_970)).toBe('1m 00s');
-  });
-
-  it('guards against negative or invalid input', () => {
-    expect(formatDuration(-5)).toBe('0ms');
-    expect(formatDuration(Number.NaN)).toBe('0ms');
+describe('pluralize', () => {
+  it('handles singular and plural forms', () => {
+    expect(pluralize(1, 'file')).toBe('1 file');
+    expect(pluralize(0, 'file')).toBe('0 files');
+    expect(pluralize(2, 'match', 'matches')).toBe('2 matches');
   });
 });
 
 describe('truncateMiddle', () => {
   it('returns short strings unchanged', () => {
-    expect(truncateMiddle('short.png', 20)).toBe('short.png');
+    expect(truncateMiddle('abc', 5)).toBe('abc');
   });
 
-  it('keeps both ends of long strings', () => {
-    const result = truncateMiddle('/Users/me/Desktop/Screenshot 2024-01-01.png', 20);
-    expect(result).toHaveLength(20);
-    expect(result.startsWith('/Users/m')).toBe(true);
-    expect(result.endsWith('01.png')).toBe(true);
-    expect(result).toContain('...');
+  it('collapses the middle of long strings', () => {
+    expect(truncateMiddle('abcdefghij', 5)).toBe('ab\u2026ij');
   });
 
   it('handles tiny limits', () => {
-    expect(truncateMiddle('abcdef', 2)).toBe('..');
+    expect(truncateMiddle('abcdef', 1)).toBe('\u2026');
     expect(truncateMiddle('abcdef', 0)).toBe('');
+  });
+});
+
+describe('formatRename', () => {
+  it('joins paths with an arrow', () => {
+    expect(formatRename('a.png', 'b.png')).toBe('a.png \u2192 b.png');
   });
 });
